@@ -22,8 +22,7 @@ from isaac_ros_sipl_camera.launch_utils import (
     load_image_size,
     load_native_encoding,
     load_parameters,
-    query_config_arg_description,
-    query_config_parameters,
+    stereo_pair_gate,
     validate_resize_dimensions,
 )
 from launch import LaunchDescription
@@ -68,16 +67,14 @@ def launch_setup(context, *args, **kwargs):
         raise RuntimeError(
             'Image conversion and H.264 encoding do not support native nv24 output; use nv12.')
 
-    if needs_conversion or rectify_enabled or encoding_enabled:
+    if needs_conversion or rectify_enabled:
         image_width, image_height = load_image_size(param_file_path)
 
     # Stereo frame-pair gating is part of the timestamp-alignment feature: the
     # node aligns left/right capture stamps to a single value, then a
     # CameraDropNode ExactTime-syncs the pair and republishes only
     # complete pairs (drop both if one eye is missing).
-    # The enforce_stereo_pairs launch arg is the single switch: it is fed to the
-    # node's align_stereo_timestamps parameter and toggles whether the gating
-    # drop node is inserted.
+    # Enabling pair gating also enables timestamp alignment.
     enforce_stereo_pairs = \
         LaunchConfiguration('enforce_stereo_pairs').perform(context).lower() == 'true'
 
@@ -86,21 +83,15 @@ def launch_setup(context, *args, **kwargs):
     # canonical names that downstream nodes consume.
     sipl_remappings = []
     if enforce_stereo_pairs:
-        sipl_remappings = [
-            ('left/image_raw', 'left/image_raw_unsynced'),
-            ('left/camera_info', 'left/camera_info_unsynced'),
-            ('right/image_raw', 'right/image_raw_unsynced'),
-            ('right/camera_info', 'right/camera_info_unsynced'),
-        ]
+        stereo_pair_sync, sipl_remappings = stereo_pair_gate(
+            'stereo_pair_sync', 'left', 'right', camera_namespace)
 
     # SIPL stereo camera node
     sipl_params = [load_parameters(param_file_path)]
-    query_config = LaunchConfiguration('query_config').perform(context)
-    if query_config:
-        sipl_params.append(query_config_parameters(param_file_path, query_config))
     if encoding_desired_val in ('nv12', 'nv24'):
         sipl_params.append({'encoding_desired': encoding_desired_val})
-    sipl_params.append({'align_stereo_timestamps': enforce_stereo_pairs})
+    if enforce_stereo_pairs:
+        sipl_params.append({'align_stereo_timestamps': True})
 
     sipl_stereo_node = ComposableNode(
         name='sipl_stereo_camera',
@@ -215,9 +206,8 @@ def launch_setup(context, *args, **kwargs):
             ))
 
     if encoding_enabled:
-        left_encoder_topic, encoder_size = encoder_input(
-            'left/image_raw', 'left/image_resize', (image_width, image_height),
-            resize_enabled, resize_width, resize_height)
+        left_encoder_topic = encoder_input(
+            'left/image_raw', 'left/image_resize', resize_enabled)
         right_encoder_topic = (
             'right/image_resize' if resize_enabled else 'right/image_raw')
         left_encoder = ComposableNode(
@@ -225,10 +215,6 @@ def launch_setup(context, *args, **kwargs):
             namespace=camera_namespace,
             package='isaac_ros_h264_encoder',
             plugin='nvidia::isaac_ros::h264_encoder::EncoderNode',
-            parameters=[{
-                'input_width': encoder_size[0],
-                'input_height': encoder_size[1],
-            }],
             remappings=[
                 ('image_raw', left_encoder_topic),
                 ('image_compressed', 'left/image_compressed'),
@@ -239,10 +225,6 @@ def launch_setup(context, *args, **kwargs):
             namespace=camera_namespace,
             package='isaac_ros_h264_encoder',
             plugin='nvidia::isaac_ros::h264_encoder::EncoderNode',
-            parameters=[{
-                'input_width': encoder_size[0],
-                'input_height': encoder_size[1],
-            }],
             remappings=[
                 ('image_raw', right_encoder_topic),
                 ('image_compressed', 'right/image_compressed'),
@@ -251,32 +233,6 @@ def launch_setup(context, *args, **kwargs):
         downstream_nodes.extend([left_encoder, right_encoder])
 
     if enforce_stereo_pairs:
-        # ExactTime-sync the aligned left/right image + camera_info set and
-        # republish only complete pairs under the canonical topic names.
-        # X=0 (drop 0 of every Y) with Y=1 disables any rate dropping, so it acts
-        # purely as a gate on pair completeness.
-        stereo_pair_sync = ComposableNode(
-            name='stereo_pair_sync',
-            namespace=camera_namespace,
-            package='isaac_ros_topic_tools',
-            plugin='nvidia::isaac_ros::topic_tools::CameraDropNode',
-            parameters=[{
-                'mode': 'stereo',
-                'X': 0,
-                'Y': 1,
-                'sync_queue_size': 5,
-            }],
-            remappings=[
-                ('image_1', 'left/image_raw_unsynced'),
-                ('camera_info_1', 'left/camera_info_unsynced'),
-                ('image_2', 'right/image_raw_unsynced'),
-                ('camera_info_2', 'right/camera_info_unsynced'),
-                ('image_1_drop', 'left/image_raw'),
-                ('camera_info_1_drop', 'left/camera_info'),
-                ('image_2_drop', 'right/image_raw'),
-                ('camera_info_2_drop', 'right/camera_info'),
-            ],
-        )
         downstream_nodes.append(stereo_pair_sync)
 
     # Container
@@ -311,11 +267,6 @@ def generate_launch_description():
             'param_file',
             default_value=default_params,
             description='Path to parameter file (default: eagle_stereo.yaml)'
-        ),
-        DeclareLaunchArgument(
-            'query_config',
-            default_value='',
-            description=query_config_arg_description()
         ),
         DeclareLaunchArgument(
             'encoding_desired',

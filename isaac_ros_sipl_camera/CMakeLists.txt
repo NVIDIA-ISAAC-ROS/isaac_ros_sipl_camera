@@ -228,8 +228,8 @@ if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
   find_package(launch_testing_ament_cmake REQUIRED)
 
-  ament_add_pytest_test(sipl_multi_camera_launch_test
-    test/sipl_multi_camera_launch_test.py)
+  ament_add_pytest_test(sipl_camera_launch_test
+    test/sipl_camera_launch_test.py)
 
   # Integration tests require a SIPL-capable aarch64 target with a
   # connected Camera-over-Ethernet sensor. We only register them on aarch64 to avoid
@@ -252,7 +252,8 @@ if(BUILD_TESTING)
     ament_add_gtest(tsc_correlator_test test/tsc_correlator_test.cpp)
     target_include_directories(tsc_correlator_test PUBLIC
       $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
-    ament_target_dependencies(tsc_correlator_test rclcpp)
+    find_package(rcl REQUIRED)
+    ament_target_dependencies(tsc_correlator_test rcl rclcpp)
 
     ament_add_gtest(transport_adapter_test test/transport_adapter_test.cpp)
     target_link_libraries(transport_adapter_test sipl_transport_adapter)

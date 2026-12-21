@@ -18,6 +18,7 @@
 #include "isaac_ros_sipl_camera/tsc_correlator.hpp"
 
 #include <gtest/gtest.h>
+#include <rcl/time.h>
 
 #include <cmath>
 #include <cstdlib>
@@ -149,6 +150,27 @@ TEST_F(TscCorrelatorTest, TscToRosReturnsPlausibleTime)
   int64_t diff_ns = std::llabs(now_ros.nanoseconds() - converted.nanoseconds());
   EXPECT_LT(diff_ns, kToleranceNs)
     << "Converted TSC time unexpectedly differs from ROS now by " << diff_ns << " ns (> 50 ms)";
+}
+
+TEST_F(TscCorrelatorTest, HistoricalTimestampDoesNotTriggerRecalibration)
+{
+  auto clock = std::make_shared<rclcpp::Clock>(RCL_ROS_TIME);
+  ASSERT_EQ(rcl_enable_ros_time_override(clock->get_clock_handle()), RCL_RET_OK);
+  ASSERT_EQ(rcl_set_ros_time_override(clock->get_clock_handle(), 10'000'000'000LL), RCL_RET_OK);
+  TestableTscCorrelator correlator(clock);
+  correlator.setRecalibrationInterval(std::chrono::hours{1});
+
+  // Delayed frames can predate calibration; subtracting their timestamps used to
+  // underflow and trigger unnecessary recalibration.
+  uint64_t capture_ticks;
+  asm volatile ("mrs %0, cntvct_el0" : "=r" (capture_ticks));
+  correlator.calibrate();
+  const int64_t offset = correlator.offsetNs();
+
+  ASSERT_EQ(rcl_set_ros_time_override(clock->get_clock_handle(), 20'000'000'000LL), RCL_RET_OK);
+  const auto converted = correlator.tscToRos(capture_ticks);
+  EXPECT_EQ(correlator.offsetNs(), offset);
+  EXPECT_EQ(converted.nanoseconds(), correlator.ticksToNs(capture_ticks) + offset);
 }
 
 TEST_F(TscCorrelatorTest, OffsetStabilityOverPeriod)

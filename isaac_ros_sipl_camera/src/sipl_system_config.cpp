@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -80,8 +81,12 @@ bool currentUserInGroup(const char * group_name)
   if (geteuid() == 0) {
     return true;
   }
-  const group * required_group = getgrnam(group_name);  // NOLINT(runtime/threadsafe_fn)
-  if (required_group == nullptr) {
+  std::array<char, 16384> buffer{};
+  group entry{};
+  group * required_group = nullptr;
+  if (getgrnam_r(group_name, &entry, buffer.data(), buffer.size(), &required_group) != 0 ||
+    required_group == nullptr)
+  {
     return false;
   }
   if (getegid() == required_group->gr_gid) {
@@ -297,12 +302,24 @@ std::vector<uint32_t> findDuplicateSensorIds(
   std::set<uint32_t> seen;
   std::set<uint32_t> duplicates;
   forEachSensorConst(
-    config, [&](const auto & /*module*/, const auto & sensor) {
+    config, [&seen, &duplicates](const auto & /*module*/, const auto & sensor) {
       if (!seen.insert(sensor.id).second) {
         duplicates.insert(sensor.id);
       }
     });
   return {duplicates.begin(), duplicates.end()};
+}
+
+void preflightFsyncAccess()
+{
+  if (faccessat(AT_FDCWD, "/dev/fsync-group", R_OK | W_OK, AT_EACCESS) != 0) {
+    const int error = errno;
+    throw std::runtime_error(
+            "SIPL permission preflight failed: Tegra FSYNC restart requires read/write "
+            "access to /dev/fsync-group: " + std::string(std::strerror(error)) +
+            ". See the SIPL camera documentation for device permission setup in the "
+            "environment running the camera.");
+  }
 }
 
 void preflightGroupMembership()

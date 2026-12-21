@@ -25,9 +25,9 @@ from isaac_ros_sipl_camera.launch_utils import (
 )
 from launch import LaunchContext
 from launch.utilities import perform_substitutions
-from launch_ros.actions import LoadComposableNodes
 from launch_ros.utilities import evaluate_parameters, to_parameters_list
 import pytest
+import yaml
 
 
 _LAUNCH_FILE = Path(__file__).parents[1] / 'launch' / 'sipl_multi_camera.launch.py'
@@ -103,7 +103,6 @@ def _launch_context(param_file, namespace='', **overrides):
         'enforce_stereo_pairs': 'false',
         'log_level': '',
         'camera_namespace': namespace,
-        'query_config': '',
     })
     context.launch_configurations.update(overrides)
     return context
@@ -127,6 +126,123 @@ def _node_parameters(context, node):
 def _camera_parameters(module, param_file, namespace, monkeypatch):
     context = _launch_context(param_file, namespace)
     return _node_parameters(context, _launch_nodes(module, context, monkeypatch)[-1])
+
+
+def _node_remappings(context, node):
+    return {
+        perform_substitutions(context, source): perform_substitutions(context, destination)
+        for source, destination in node.remappings or []
+    }
+
+
+@pytest.mark.parametrize('enforce', [False, True])
+def test_stereo_camera_pair_gating(enforce, tmp_path, monkeypatch):
+    """Preserve stereo launch gate names, parameters and topic remappings."""
+    path = _LAUNCH_FILE.with_name('sipl_stereo_camera.launch.py')
+    spec = importlib.util.spec_from_file_location('sipl_stereo_camera_launch', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    params = tmp_path / 'stereo.yaml'
+    params.write_text(yaml.safe_dump({'sipl_stereo_camera': {'ros__parameters': {
+        'align_stereo_timestamps': not enforce,
+    }}}), encoding='utf-8')
+    context = _launch_context(params, '/robot', enforce_stereo_pairs=str(enforce).lower())
+    nodes = _launch_nodes(module, context, monkeypatch)
+    camera = nodes[-1]
+    assert _node_parameters(context, camera)['align_stereo_timestamps'] is True
+    assert _node_remappings(context, camera) == ({
+        f'{side}/{topic}': f'{side}/{topic}_unsynced'
+        for side in ('left', 'right') for topic in ('image_raw', 'camera_info')
+    } if enforce else {})
+    gates = nodes[:-1]
+    assert len(gates) == (1 if enforce else 0)
+    if enforce:
+        gate = gates[0]
+        assert perform_substitutions(context, gate.node_name) == 'stereo_pair_sync'
+        assert perform_substitutions(context, gate.node_namespace) == '/robot'
+        assert _node_parameters(context, gate) == {
+            'mode': 'stereo', 'X': 0, 'Y': 1, 'sync_queue_size': 5}
+        assert _node_remappings(context, gate) == {
+            'image_1': 'left/image_raw_unsynced',
+            'image_1_drop': 'left/image_raw',
+            'camera_info_1': 'left/camera_info_unsynced',
+            'camera_info_1_drop': 'left/camera_info',
+            'image_2': 'right/image_raw_unsynced',
+            'image_2_drop': 'right/image_raw',
+            'camera_info_2': 'right/camera_info_unsynced',
+            'camera_info_2_drop': 'right/camera_info'}
+
+
+@pytest.mark.parametrize('enforce', [False, True])
+def test_multi_camera_stereo_pair_gating(enforce, tmp_path, monkeypatch):
+    """Gate two stereo pairs independently without remapping the unpaired camera."""
+    namespaces = {
+        'front_left': '/front/left', 'front_right': 'front/right',
+        'rear_left': 'rear/left', 'rear_right': 'rear/right', 'mono': 'wrist',
+    }
+    params = tmp_path / 'cameras.yaml'
+    params.write_text(yaml.safe_dump({'sipl_multi_camera': {'ros__parameters': {
+        'cameras': list(namespaces),
+        'camera': {name: {'topic_namespace': ns, 'yuv_color_spec': 'bt709'}
+                   for name, ns in namespaces.items()},
+        'stereo_pairs': ['front_left, front_right', 'rear_left,rear_right'],
+        'align_stereo_timestamps': False,
+    }}}), encoding='utf-8')
+    monkeypatch.setattr(_LAUNCH, '_clock_warning', lambda: None)
+    monkeypatch.setattr(_LAUNCH, 'load_camera_sizes', lambda _: {
+        name: (1920, 1200) for name in namespaces})
+    context = _launch_context(
+        params, '/robot', enforce_stereo_pairs=str(enforce).lower(), encoding_desired='rgb8')
+    nodes = _launch_nodes(_LAUNCH, context, monkeypatch)
+    camera = nodes[-1]
+    assert _node_parameters(context, camera)['align_stereo_timestamps'] is enforce
+    gates = [node for node in nodes if perform_substitutions(
+        context, node.node_plugin).endswith('CameraDropNode')]
+    assert len(gates) == (2 if enforce else 0)
+    camera_remappings = _node_remappings(context, camera)
+    if enforce:
+        assert camera_remappings == {
+            f'{ns.lstrip("/")}/{topic}': f'{ns.lstrip("/")}/{topic}_unsynced'
+            for name, ns in namespaces.items() if name != 'mono'
+            for topic in ('image_raw', 'camera_info')}
+        for gate, expected in zip(gates, [
+            ('front/left/image_raw_unsynced', 'front/right/image_raw_unsynced'),
+            ('rear/left/image_raw_unsynced', 'rear/right/image_raw_unsynced'),
+        ]):
+            remappings = _node_remappings(context, gate)
+            assert (remappings['image_1'], remappings['image_2']) == expected
+            assert perform_substitutions(context, gate.node_namespace) == '/robot'
+        assert len({perform_substitutions(context, gate.node_name) for gate in gates}) == 2
+    else:
+        assert camera_remappings == {}
+    converters = [node for node in nodes if perform_substitutions(
+        context, node.node_plugin).endswith('ImageFormatConverterNode')]
+    assert len(converters) == len(namespaces)
+    assert {_node_remappings(context, node)['image_raw'] for node in converters} == {
+        f'{ns.lstrip("/")}/image_raw' for ns in namespaces.values()}
+
+
+def test_disabled_gating_preserves_timestamp_alignment(tmp_path, monkeypatch):
+    params = tmp_path / 'cameras.yaml'
+    params.write_text(yaml.safe_dump({'sipl_multi_camera': {'ros__parameters': {
+        'cameras': ['left', 'right'],
+        'stereo_pairs': ['left,right'],
+        'align_stereo_timestamps': True,
+    }}}), encoding='utf-8')
+    monkeypatch.setattr(_LAUNCH, '_clock_warning', lambda: None)
+    context = _launch_context(params)
+    nodes = _launch_nodes(_LAUNCH, context, monkeypatch)
+    assert len(nodes) == 1
+    assert _node_parameters(context, nodes[0])['align_stereo_timestamps'] is True
+
+
+@pytest.mark.parametrize('pairs', [
+    [], 'left,right', ['left'], ['left,right,mono'], ['left,unknown'],
+    ['left,left'], ['left,right', 'right,mono'],
+])
+def test_gating_rejects_invalid_stereo_pairs(pairs):
+    with pytest.raises(RuntimeError, match='stereo_pairs'):
+        _LAUNCH._stereo_pairs({'stereo_pairs': pairs}, ['left', 'right', 'mono'])
 
 
 def test_resize_preserves_native_override(camera_launch, tmp_path, monkeypatch):
@@ -225,22 +341,20 @@ def test_resize_rejects_nonpositive_dimensions(width, height):
 
 def test_encoder_uses_resized_image_when_resize_is_enabled():
     """Encode the configured derivative instead of the native camera image."""
-    topic, size = encoder_input(
+    topic = encoder_input(
         '/head/left/image_raw', '/head/left/image_resize',
-        (2560, 1984), True, 640, 480)
+        True)
 
     assert topic == '/head/left/image_resize'
-    assert size == (640, 480)
 
 
 def test_encoder_preserves_native_input_when_resize_is_disabled():
     """Keep the existing native encoding behavior by default."""
-    topic, size = encoder_input(
+    topic = encoder_input(
         '/head/left/image_raw', '/head/left/image_resize',
-        (2560, 1984), False, 640, 480)
+        False)
 
     assert topic == '/head/left/image_raw'
-    assert size == (2560, 1984)
 
 
 def test_force_rgb8_for_resize_and_rectify():
@@ -262,7 +376,7 @@ def test_force_rgb8_for_resize_and_rectify():
 
 
 @pytest.mark.parametrize('topic_namespace', ['head/left', '/head/left'])
-def test_multi_camera_launch_wires_resized_outputs(tmp_path, topic_namespace):
+def test_multi_camera_launch_wires_resized_outputs(tmp_path, topic_namespace, monkeypatch):
     """Load each resize node in the camera namespace with calibrated outputs."""
     camera_info = tmp_path / 'camera_info.yaml'
     camera_info.write_text(
@@ -281,27 +395,9 @@ def test_multi_camera_launch_wires_resized_outputs(tmp_path, topic_namespace):
         f'        camera_info_url: file://{camera_info}\n',
         encoding='utf-8')
 
-    context = LaunchContext()
-    context.launch_configurations.update({
-        'camera_namespace': 'camera',
-        'enable_encoding': 'false',
-        'enable_rectify': 'false',
-        'enable_resize': 'true',
-        'encoding_desired': '',
-        'log_level': '',
-        'param_file': str(params),
-        'resize_height': '480',
-        'resize_width': '640',
-        'query_config': '',
-        'target_container': 'camera_container',
-    })
-
-    load_actions = [
-        action for action in _LAUNCH.launch_setup(context)
-        if isinstance(action, LoadComposableNodes)
-    ]
-    assert len(load_actions) == 1
-    nodes = load_actions[0]._LoadComposableNodes__composable_node_descriptions
+    context = _launch_context(
+        params, 'camera', enable_resize='true', target_container='camera_container')
+    nodes = _launch_nodes(_LAUNCH, context, monkeypatch)
     converter_nodes = [
         node for node in nodes
         if perform_substitutions(context, node.node_plugin) ==

@@ -29,7 +29,7 @@ namespace sipl
 {
 
 /// Drive named RAW and YUV422 camera pipelines in one SIPL instance.
-class SiplMultiCameraNode : public SiplCameraNode
+class SiplMultiCameraNode final : public SiplCameraNode
 {
 public:
   explicit SiplMultiCameraNode(const rclcpp::NodeOptions & options = rclcpp::NodeOptions());

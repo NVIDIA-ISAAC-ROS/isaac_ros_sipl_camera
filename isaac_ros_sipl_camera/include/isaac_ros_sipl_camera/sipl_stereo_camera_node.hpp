@@ -36,7 +36,7 @@ namespace sipl
  * Only overrides describePipelines() and publishStaticTransforms();
  * all per-sensor runtime state is managed by the base class via pipelines_.
  */
-class SiplStereoCameraNode : public SiplCameraNode
+class SiplStereoCameraNode final : public SiplCameraNode
 {
 public:
   explicit SiplStereoCameraNode(const rclcpp::NodeOptions & options = rclcpp::NodeOptions());

@@ -23,8 +23,6 @@ from isaac_ros_sipl_camera.launch_utils import (
     load_native_encoding,
     load_parameter,
     load_parameters,
-    query_config_arg_description,
-    query_config_parameters,
     validate_resize_dimensions,
 )
 from launch import LaunchDescription
@@ -69,14 +67,11 @@ def launch_setup(context, *args, **kwargs):
         raise RuntimeError(
             'Image conversion and H.264 encoding do not support native nv24 output; use nv12.')
 
-    if needs_conversion or rectify_enabled or encoding_enabled:
+    if needs_conversion or rectify_enabled:
         image_width, image_height = load_image_size(param_file_path)
 
     # SIPL monocular camera node
     sipl_params = [load_parameters(param_file_path)]
-    query_config = LaunchConfiguration('query_config').perform(context)
-    if query_config:
-        sipl_params.append(query_config_parameters(param_file_path, query_config))
     if encoding_desired_val in ('nv12', 'nv24'):
         sipl_params.append({'encoding_desired': encoding_desired_val})
 
@@ -151,18 +146,13 @@ def launch_setup(context, *args, **kwargs):
         ))
 
     if encoding_enabled:
-        encoder_image_topic, encoder_size = encoder_input(
-            'image_raw', 'image_resize', (image_width, image_height),
-            resize_enabled, resize_width, resize_height)
+        encoder_image_topic = encoder_input(
+            'image_raw', 'image_resize', resize_enabled)
         encoder_node = ComposableNode(
             name='encoder_node',
             namespace=camera_namespace,
             package='isaac_ros_h264_encoder',
             plugin='nvidia::isaac_ros::h264_encoder::EncoderNode',
-            parameters=[{
-                'input_width': encoder_size[0],
-                'input_height': encoder_size[1],
-            }],
             remappings=[
                 ('image_raw', encoder_image_topic),
                 ('image_compressed', 'image_compressed'),
@@ -202,11 +192,6 @@ def generate_launch_description():
             'param_file',
             default_value=default_params,
             description='Path to parameter file (default: eagle_mono.yaml)'
-        ),
-        DeclareLaunchArgument(
-            'query_config',
-            default_value='',
-            description=query_config_arg_description()
         ),
         DeclareLaunchArgument(
             'encoding_desired',

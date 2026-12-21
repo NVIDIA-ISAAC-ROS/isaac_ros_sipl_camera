@@ -68,6 +68,7 @@ std::vector<uint32_t> findDuplicateSensorIds(
   const nvsipl::sensorconfig::SensorSystemConfig & config);
 
 void preflightGroupMembership();
+void preflightFsyncAccess();
 
 }  // namespace config
 }  // namespace sipl

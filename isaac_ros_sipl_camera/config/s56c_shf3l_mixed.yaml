@@ -17,7 +17,7 @@
 # SPDX-License-Identifier: Apache-2.0
 ---
 # S56C stereo + two independent SHF3L cameras captured by one SIPL node.
-# Defaults to TRD1 G2A; launch query_config selects the adapter.
+# Based on the Sensing TRD1 G2A Thor GMSL Adapter.
 #
 #   sensor 0/1  link 0  VB1940 L/R  RAW10   2560x1984 @30  -> ISP0 -> nv12
 #   sensor 2    link 2  GW5         YUV422  1920x1536 @30  -> ICP  -> nv12
@@ -38,8 +38,6 @@ sipl_multi_camera:
 
     # Mask order: physical deserializer 1, then physical deserializer 0.
     link_mask: [0x0000, 0x000D]
-
-    nito_file: "/var/nvidia/nvcam/settings/sipl/S56C.nito"
 
     # Frame sync uses the deserializer oscillator (osc_manual).
     enable_fsync_restart: false
@@ -64,12 +62,14 @@ sipl_multi_camera:
         topic_namespace: "head/left"
         sensor_id: 0
         output: "auto"
+        nito_file: "/var/nvidia/nvcam/settings/sipl/S56C.nito"
         frame_name: "head_stereo_camera_left"
         yuv_color_spec: "bt709"
         camera_info_url: "package://isaac_ros_sipl_camera/config/mock_s56c_left_camera_info.yaml"
       head_right:
         topic_namespace: "head/right"
         sensor_id: 1
+        nito_file: "/var/nvidia/nvcam/settings/sipl/S56C.nito"
         frame_name: "head_stereo_camera_right"
         yuv_color_spec: "bt709"
         camera_info_url: "package://isaac_ros_sipl_camera/config/mock_s56c_right_camera_info.yaml"
@@ -89,4 +89,5 @@ sipl_multi_camera:
 
     stereo_pairs: ["head_left,head_right"]
     align_stereo_timestamps: true
-    max_timestamp_diff_us: 1000.0
+    # Allow observed sustained startup stereo timestamp differences of up to 2 ms.
+    max_timestamp_diff_us: 3000.0

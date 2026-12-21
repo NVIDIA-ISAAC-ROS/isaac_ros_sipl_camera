@@ -82,11 +82,23 @@ uint32_t toSiplEnableMask(uint16_t link_mask)
   return enable_mask;
 }
 
-bool configIsGmsl(const nvsipl::sensorconfig::SensorSystemConfig & cfg)
+// The transport adapters assume one transport type per platform config.
+// Reject mixed types until the adapters support them.
+template<typename TransportT>
+bool configUsesTransport(const nvsipl::sensorconfig::SensorSystemConfig & cfg)
 {
-  return !cfg.transports.empty() &&
-         std::holds_alternative<nvsipl::sensorconfig::GmslTransportConfig>(
-    cfg.transports.front().transportType);
+  if (cfg.transports.empty()) {return false;}
+  const auto & first = cfg.transports.front().transportType;
+  const bool mixed_transports = std::any_of(
+    cfg.transports.begin(), cfg.transports.end(),
+    [type = first.index()](const auto & transport) {
+      return transport.transportType.index() != type;
+    });
+  if (mixed_transports) {
+    throw std::runtime_error(
+            "Mixed transport types in one platform configuration are not supported");
+  }
+  return std::holds_alternative<TransportT>(first);
 }
 
 std::string siplNotificationName(uint16_t event_code)
@@ -625,11 +637,13 @@ void SiplCameraNode::setupSiplCamera(const std::vector<PipelineDescriptor> & des
     throw std::runtime_error("Sensor system config not found");
   }
 
-  const bool is_gmsl = configIsGmsl(sensor_system_config_);
-  if (!is_gmsl && capture_buffer_count_ != kDefaultCaptureBufferCount) {
+  if (configUsesTransport<nvsipl::sensorconfig::CoETransportConfig>(sensor_system_config_) &&
+    capture_buffer_count_ != kDefaultCaptureBufferCount)
+  {
     throw std::runtime_error(
-      "capture_buffer_count must be 4 for non-GMSL platform config '" +
-      platform_config_ + "'; got " + std::to_string(capture_buffer_count_));
+      "capture_buffer_count must be " + std::to_string(kDefaultCaptureBufferCount) +
+      " for CoE platform config '" + platform_config_ + "'; got " +
+      std::to_string(capture_buffer_count_));
   }
 
   const config::SiplEnvOverrides sipl_env =
@@ -654,7 +668,8 @@ void SiplCameraNode::setupSiplCamera(const std::vector<PipelineDescriptor> & des
 
   // JSON configurations use the query library mask; built-in configurations
   // retain the transport adapter filtering validated for Hawk.
-  const bool mask_via_sipl = !platform_config_file_.empty() && is_gmsl;
+  const bool mask_via_sipl = !platform_config_file_.empty() &&
+    configUsesTransport<nvsipl::sensorconfig::GmslTransportConfig>(sensor_system_config_);
   if (mask_via_sipl) {
     if (link_masks_.size() != sensor_system_config_.transports.size()) {
       throw std::runtime_error(
@@ -775,6 +790,11 @@ void SiplCameraNode::setupSiplCamera(const std::vector<PipelineDescriptor> & des
 
   // Report missing permissions before SetPlatformCfg returns a generic error.
   config::preflightGroupMembership();
+  if (enable_fsync_restart_ && descriptors.size() >= 2U &&
+    transport_adapter_->type() == TransportAdapter::Type::kGmsl)
+  {
+    config::preflightFsyncAccess();
+  }
 
   // Get camera instance
   sipl_camera_ = nvsipl::INvSIPLCamera::GetInstance();
