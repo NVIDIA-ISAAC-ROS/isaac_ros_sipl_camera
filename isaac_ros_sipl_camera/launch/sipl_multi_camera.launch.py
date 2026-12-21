@@ -26,8 +26,7 @@ from isaac_ros_sipl_camera.launch_utils import (
     load_camera_sizes,
     load_native_encoding,
     load_parameters,
-    query_config_arg_description,
-    query_config_parameters,
+    stereo_pair_gate,
     validate_resize_dimensions,
 )
 from launch import LaunchDescription
@@ -85,6 +84,25 @@ def _clock_warning():
         'before launch to lock maximum performance; ')
 
 
+def _stereo_pairs(parameters, camera_names):
+    """Validate the disjoint camera pairs used by the launch gates."""
+    entries = parameters.get('stereo_pairs', [])
+    if not isinstance(entries, list) or not entries:
+        raise RuntimeError('enforce_stereo_pairs requires a non-empty stereo_pairs list')
+    pairs = []
+    paired = set()
+    for entry in entries:
+        pair = [name.strip() for name in entry.split(',')] if isinstance(entry, str) else []
+        if len(pair) != 2 or any(name not in camera_names for name in pair):
+            raise RuntimeError(
+                f'stereo_pairs entry {entry!r} must name two cameras as "<left>,<right>"')
+        if pair[0] == pair[1] or paired.intersection(pair):
+            raise RuntimeError('stereo_pairs must assign each camera to at most one pair')
+        paired.update(pair)
+        pairs.append(pair)
+    return pairs
+
+
 def launch_setup(context, *args, **kwargs):
     """Set up composable nodes based on launch arguments."""
     encoding_desired = LaunchConfiguration('encoding_desired')
@@ -99,6 +117,8 @@ def launch_setup(context, *args, **kwargs):
     rectify_enabled = enable_rectify.perform(context).lower() == 'true'
     encoding_enabled = LaunchConfiguration('enable_encoding').perform(context).lower() == 'true'
     resize_enabled = LaunchConfiguration('enable_resize').perform(context).lower() == 'true'
+    enforce_stereo_pairs = \
+        LaunchConfiguration('enforce_stereo_pairs').perform(context).lower() == 'true'
     resize_width = int(LaunchConfiguration('resize_width').perform(context))
     resize_height = int(LaunchConfiguration('resize_height').perform(context))
 
@@ -125,14 +145,28 @@ def launch_setup(context, *args, **kwargs):
         _validate_nv12_inputs(param_file_path, camera_names, encoding_desired_val)
     camera_sizes = (
         load_camera_sizes(param_file_path)
-        if needs_conversion or rectify_enabled or encoding_enabled else {})
+        if needs_conversion or rectify_enabled else {})
 
     sipl_params = [load_parameters(param_file_path)]
-    query_config = LaunchConfiguration('query_config').perform(context)
-    if query_config:
-        sipl_params.append(query_config_parameters(param_file_path, query_config))
     if encoding_desired_val in ('nv12', 'nv24'):
         sipl_params.append({'encoding_desired': encoding_desired_val})
+
+    namespaces = {
+        name: (load_camera_field(param_file_path, name, 'topic_namespace') or '').lstrip('/')
+        or name
+        for name in camera_names
+    }
+    sipl_remappings = []
+    downstream_nodes = []
+    if enforce_stereo_pairs:
+        pairs = _stereo_pairs(sipl_params[0], camera_names)
+        sipl_params.append({'align_stereo_timestamps': True})
+        for pair_index, pair in enumerate(pairs):
+            gate, remappings = stereo_pair_gate(
+                f'stereo_pair_{pair_index}_sync',
+                namespaces[pair[0]], namespaces[pair[1]], camera_namespace)
+            sipl_remappings.extend(remappings)
+            downstream_nodes.append(gate)
 
     if len(camera_names) > 1:
         warning = _clock_warning()
@@ -145,15 +179,9 @@ def launch_setup(context, *args, **kwargs):
         package='isaac_ros_sipl_camera',
         plugin='isaac_ros::sipl::SiplMultiCameraNode',
         parameters=sipl_params,
+        remappings=sipl_remappings,
     )
 
-    namespaces = {
-        name: (load_camera_field(param_file_path, name, 'topic_namespace') or '').lstrip('/')
-        or name
-        for name in camera_names
-    }
-
-    downstream_nodes = []
     for name in camera_names:
         if camera_sizes:
             image_width, image_height = camera_sizes[name]
@@ -220,19 +248,13 @@ def launch_setup(context, *args, **kwargs):
             ))
 
         if encoding_enabled:
-            encoder_image_topic, encoder_size = encoder_input(
-                f'{ns}/image_raw', f'{ns}/image_resize',
-                (image_width, image_height), resize_enabled,
-                resize_width, resize_height)
+            encoder_image_topic = encoder_input(
+                f'{ns}/image_raw', f'{ns}/image_resize', resize_enabled)
             downstream_nodes.append(ComposableNode(
                 name=f'{name}_encoder_node',
                 namespace=camera_namespace,
                 package='isaac_ros_h264_encoder',
                 plugin='nvidia::isaac_ros::h264_encoder::EncoderNode',
-                parameters=[{
-                    'input_width': encoder_size[0],
-                    'input_height': encoder_size[1],
-                }],
                 remappings=[
                     ('image_raw', encoder_image_topic),
                     ('camera_info', (f'{ns}/camera_info_resize' if resize_enabled
@@ -273,11 +295,6 @@ def generate_launch_description():
             'param_file',
             default_value=default_params,
             description='Path to parameter file (default: s56c_shf3l_mixed.yaml)'
-        ),
-        DeclareLaunchArgument(
-            'query_config',
-            default_value='',
-            description=query_config_arg_description()
         ),
         DeclareLaunchArgument(
             'encoding_desired',
@@ -325,6 +342,13 @@ def generate_launch_description():
             choices=['true', 'false'],
             description='Add an H.264 EncoderNode per camera; encode image_resize '
             'when enable_resize is true'
+        ),
+        DeclareLaunchArgument(
+            'enforce_stereo_pairs',
+            default_value='false',
+            choices=['true', 'false'],
+            description='Align timestamps and publish only complete pairs for each '
+            'stereo_pairs entry in the parameter file. Unpaired cameras are unchanged.'
         ),
         DeclareLaunchArgument(
             'log_level',

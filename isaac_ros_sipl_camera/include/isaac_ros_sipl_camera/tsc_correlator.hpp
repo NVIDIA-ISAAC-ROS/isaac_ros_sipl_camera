@@ -186,7 +186,7 @@ public:
     const uint64_t interval = recalibration_interval_ticks_.load(std::memory_order_relaxed);
     const uint64_t last_calib = last_calibration_ticks_.load(std::memory_order_relaxed);
     if (!calibrated_.load(std::memory_order_acquire) ||
-      (interval > 0 && (tsc_ticks - last_calib) >= interval))
+      (interval > 0 && (archCounterGetCntvct() - last_calib) >= interval))
     {
       calibrate();
     }

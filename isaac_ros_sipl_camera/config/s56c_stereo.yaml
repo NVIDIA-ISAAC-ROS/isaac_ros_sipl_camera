@@ -29,7 +29,8 @@ sipl_stereo_camera:
     nito_file: "/var/nvidia/nvcam/settings/sipl/S56C.nito"
 
     align_stereo_timestamps: true
-    max_timestamp_diff_us: 1000.0
+    # Allow observed sustained startup stereo timestamp differences of up to 2 ms.
+    max_timestamp_diff_us: 3000.0
 
     # Frame sync uses the deserializer oscillator (osc_manual).
     enable_fsync_restart: false

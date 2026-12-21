@@ -17,7 +17,7 @@
    limitations under the License.
   -->
   <name>isaac_ros_sipl_camera</name>
-  <version>5.1.0</version>
+  <version>5.2.0</version>
   <description>ROS 2 camera driver for NVIDIA SIPL Cameras</description>
   <maintainer email="isaac-ros-maintainers@nvidia.com">Isaac ROS Maintainers</maintainer>
   <license>Apache-2.0</license>
@@ -34,8 +34,7 @@
   <depend>tf2_ros</depend>
   <depend>camera_info_manager</depend>
   <depend>cuda_buffer</depend>
-  <depend condition="$ISAAC_ROS_PLATFORM != arm64-fastos">cuda-toolkit-13-2</depend>
-  <depend condition="$ISAAC_ROS_PLATFORM == arm64-fastos">cuda-toolkit-13-0</depend>
+  <depend condition="$ISAAC_ROS_PLATFORM == arm64-jetpack">cuda-toolkit-13-2</depend>
   <depend>isaac_ros_common</depend>
   <depend>eigen</depend>
 
@@ -54,6 +53,7 @@
   <test_depend>iputils-ping</test_depend>
   <test_depend>launch_testing_ament_cmake</test_depend>
   <test_depend>python3-flaky</test_depend>
+  <test_depend>rcl</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

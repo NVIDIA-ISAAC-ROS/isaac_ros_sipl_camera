@@ -192,8 +192,8 @@
             "sensorInfo": [
                 {
                     "name": "VB1940",
-                    "id": 1,
-                    "description": "S56C stereo right",
+                    "id": 0,
+                    "description": "S56C stereo left",
                     "i2cAddress": "0x10",
                     "numContext": 1,
                     "isTriggerModeEnabled": true,
@@ -201,8 +201,8 @@
                     "deviceIndex": 0,
                     "virtualChannels": [
                         {
-                            "vcIdSrc": 0,
-                            "vcIdDst": 0,
+                            "vcIdSrc": 1,
+                            "vcIdDst": 1,
                             "cfa": "gbrg",
                             "embeddedTopLines": 1,
                             "embeddedBottomLines": 0,
@@ -216,8 +216,8 @@
                 },
                 {
                     "name": "VB1940",
-                    "id": 0,
-                    "description": "S56C stereo left",
+                    "id": 1,
+                    "description": "S56C stereo right",
                     "i2cAddress": "0x11",
                     "numContext": 1,
                     "isTriggerModeEnabled": true,
@@ -225,8 +225,8 @@
                     "deviceIndex": 1,
                     "virtualChannels": [
                         {
-                            "vcIdSrc": 1,
-                            "vcIdDst": 1,
+                            "vcIdSrc": 0,
+                            "vcIdDst": 0,
                             "cfa": "gbrg",
                             "embeddedTopLines": 1,
                             "embeddedBottomLines": 0,
